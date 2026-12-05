@@ -1,0 +1,8 @@
+{
+  "client_id": "https://cdn.jsdelivr.net/gh/jumpifequal/mcp-stdio-http-bridge@main/oauth-client-metadata.json",
+  "client_name": "MCP stdio HTTP bridge",
+  "redirect_uris": ["http://127.0.0.1:8765/oauth/callback"],
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "none"
+}
