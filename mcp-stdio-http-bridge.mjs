@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-// stdio <-> MCP Streamable HTTP bridge, no OAuth, no external deps.
+// stdio <-> MCP Streamable HTTP bridge. Dependencies are only needed for OAuth.
 // Works for any MCP HTTP server (x64dbg, x32dbg, Malcat, ...): point it at the
 // right URL/token via CLI args, nothing in this file is target-specific.
 //
-// Usage: node mcp-stdio-http-bridge.mjs <url> ["<HeaderName>: <HeaderValue>"]
+// Usage: node mcp-stdio-http-bridge.mjs <url> ["<HeaderName>: <HeaderValue>" | --oauth]
+//        node mcp-stdio-http-bridge.mjs login [<url>]
+//        node mcp-stdio-http-bridge.mjs setup <url>
 //   node mcp-stdio-http-bridge.mjs http://127.0.0.1:9009/mcp
 //   node mcp-stdio-http-bridge.mjs http://127.0.0.1:9094/ "Authorization: Bearer TOKEN"
 //
@@ -34,14 +36,70 @@
 // with a transparent re-initialize and one retry.
 
 import readline from 'node:readline'
+import { createInterface as createPrompt } from 'node:readline/promises'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const [, , url, headerArg] = process.argv
-if (!url) {
-  process.stderr.write('Usage: node mcp-stdio-http-bridge.mjs <url> ["Header: Value"]\n')
+const BRIDGE_VERSION = '2.1.0'
+const [, , firstArg, secondArg, extraArg] = process.argv
+const login = firstArg === 'login'
+const setup = firstArg === 'setup'
+let url = login || setup ? secondArg : firstArg
+if (login && !url && process.stdin.isTTY) {
+  const prompt = createPrompt({ input: process.stdin, output: process.stderr })
+  try {
+    url = (await prompt.question('HTTPS URL of the MCP server: ')).trim()
+  } finally {
+    prompt.close()
+  }
+}
+const useOAuth = login || setup || secondArg === '--oauth'
+const headerArg = useOAuth ? undefined : secondArg
+if (!url || (useOAuth && extraArg !== undefined)) {
+  process.stderr.write('Usage: node mcp-stdio-http-bridge.mjs <url> ["Header: Value" | --oauth]\n')
+  process.stderr.write('       node mcp-stdio-http-bridge.mjs login [<url>]\n')
+  process.stderr.write('       node mcp-stdio-http-bridge.mjs setup <url>\n')
   process.exit(1)
+}
+
+let oauth
+let oauthInitialization
+let browserLoginStarted = false
+let browserLoginError
+async function enableOAuth() {
+  oauthInitialization ??= import('./oauth.mjs')
+    .catch((error) => {
+      if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error
+      throw new Error('OAuth requires a checkout of the bridge repository with npm ci completed.')
+    })
+    .then(({ createOAuth }) => createOAuth(url, defaultInitParams()))
+  oauth = await oauthInitialization
+  return oauth
+}
+
+async function loginOrSetup() {
+  try {
+    await oauth.login({ openBrowser: true })
+  } catch (error) {
+    if (error.code !== 'BRIDGE_OAUTH_SETUP_REQUIRED') throw error
+    await oauth.setup({ openBrowser: true })
+  }
+}
+
+if (useOAuth) {
+  try {
+    await enableOAuth()
+    if (login || setup) {
+      if (setup) await oauth.setup({ openBrowser: true })
+      else await loginOrSetup()
+      process.stderr.write('OAuth credentials saved. The bridge can now connect.\n')
+      process.exit(0)
+    }
+  } catch (error) {
+    process.stderr.write(`[mcp-stdio-http-bridge] ${error.message}\n`)
+    process.exit(1)
+  }
 }
 
 let headerName = null
@@ -66,8 +124,6 @@ const LIST_TOOL = `${PREFIX}_list_tools`
 const LOCAL_TOOLS = new Set([STATUS_TOOL, CALL_TOOL, LIST_TOOL].filter(Boolean))
 const CACHE_DIR = process.env.BRIDGE_CACHE_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), '.bridge-cache')
 const CACHE_FILE = path.join(CACHE_DIR, url.replace(/[^a-z0-9]+/gi, '_') + '.tools.json')
-const BRIDGE_VERSION = '2.1.0'
-
 function numEnv(name, def) {
   const v = Number(process.env[name])
   return Number.isFinite(v) && v >= 0 ? v : def
@@ -111,6 +167,7 @@ function notifyToolsChanged() {
 }
 
 function describeFetchError(err) {
+  if (err?.code === 'BRIDGE_OAUTH_LOGIN_REQUIRED') return err.message
   const code = err?.cause?.code || err?.code || err?.name
   if (code === 'ECONNREFUSED') return `backend not running or not listening at ${url} (connection refused)`
   if (code === 'TimeoutError' || code === 'AbortError') return `backend at ${url} did not answer in time`
@@ -118,6 +175,36 @@ function describeFetchError(err) {
 }
 
 // ---------------------------------------------------------------- HTTP helpers
+async function postWithOAuth(init) {
+  try {
+    const response = await oauth.post(init)
+    if (response.ok && browserLoginError) {
+      browserLoginStarted = false
+      browserLoginError = undefined
+    }
+    return response
+  } catch (error) {
+    if (error.code !== 'BRIDGE_OAUTH_LOGIN_REQUIRED' || process.env.BRIDGE_OAUTH_AUTO_LOGIN === '0') throw error
+    if (!browserLoginStarted) {
+      browserLoginStarted = true
+      loginOrSetup().then(
+        () => {
+          browserLoginStarted = false
+          log('OAuth credentials saved. The bridge will reconnect.')
+        },
+        (error) => {
+          browserLoginError = error.message
+          log(browserLoginError)
+        }
+      )
+    }
+    error.message = browserLoginError
+      ? `OAuth login required: ${browserLoginError}`
+      : 'OAuth login required: complete the sign-in in your browser. The bridge will reconnect automatically.'
+    throw error
+  }
+}
+
 async function post(message, { timeoutMs } = {}) {
   const headers = {
     'Content-Type': 'application/json',
@@ -125,12 +212,24 @@ async function post(message, { timeoutMs } = {}) {
   }
   if (headerName) headers[headerName] = headerValue
   if (sessionId) headers['Mcp-Session-Id'] = sessionId
-  const res = await fetch(url, {
+  if (oauth && message.method !== 'initialize' && backendInit?.protocolVersion) {
+    headers['MCP-Protocol-Version'] = backendInit.protocolVersion
+  }
+  const init = {
     method: 'POST',
     headers,
     body: JSON.stringify(message),
     signal: timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined,
-  })
+  }
+  let res = oauth ? await postWithOAuth(init) : await fetch(url, init)
+  if (!oauth && !headerName && url.startsWith('https:') && res.status === 401) {
+    const challenge = res.headers.get('www-authenticate') || ''
+    if (/(?:^|,\s*)Bearer\s/i.test(challenge) && /\bresource_metadata\s*=/i.test(challenge)) {
+      await res.body?.cancel()
+      await enableOAuth()
+      res = await postWithOAuth(init)
+    }
+  }
   const newSession = res.headers.get('mcp-session-id')
   if (newSession) sessionId = newSession
   return res
@@ -259,6 +358,9 @@ function stopProbe() {
 
 // ---------------------------------------------------------------- local (offline) answers
 function statusText() {
+  if (!backendReady && lastError?.startsWith('OAuth login required:')) {
+    return `AUTH_REQUIRED: ${lastError}`
+  }
   return backendReady
     ? `ONLINE: ${url}` + (backendInit?.serverInfo?.name ? ` (${backendInit.serverInfo.name} ${backendInit.serverInfo.version ?? ''})`.trimEnd() : '')
     : `OFFLINE: ${url} — ${lastError || 'not connected yet'}. Start the target application / its MCP server; ` +
@@ -548,4 +650,5 @@ rl.on('line', (line) => {
 
 rl.on('close', () => process.exit(0))
 
-log(`bridging stdio <-> ${url}${headerName ? ` with header "${headerName}"` : ' (no auth header)'} [offline-tolerant v${BRIDGE_VERSION}]`)
+const authMode = oauth ? ' with OAuth' : headerName ? ` with header "${headerName}"` : ' (no auth header)'
+log(`bridging stdio <-> ${url}${authMode} [offline-tolerant v${BRIDGE_VERSION}]`)

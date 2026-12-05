@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MCP bridge OAuth setup</title>
+  <style>
+    :root { color-scheme: light dark; font: 16px/1.55 system-ui, sans-serif; color: #172a25; background: #eaf2ef; }
+    body { margin: 0; padding: 9vh 20px 36px; }
+    main { max-width: 37rem; margin: auto; padding: clamp(24px, 6vw, 48px); border: 1px solid #c9dcd4; border-radius: 20px; background: #fff; }
+    h1 { font-size: clamp(1.65rem, 5vw, 2.25rem); margin: 0; letter-spacing: -.035em; }
+    p { margin: 0 0 1rem; }
+    #endpoint { overflow-wrap: anywhere; color: #436058; margin-top: .25rem; }
+    form { margin-top: 1.5rem; }
+    label { display: block; font-weight: 650; margin: .9rem 0 .35rem; }
+    input, select { box-sizing: border-box; width: 100%; padding: .65rem .75rem; border: 1px solid #839b91; border-radius: 8px; background: transparent; color: inherit; font: inherit; }
+    .hint { margin: .6rem 0; color: #436058; font-size: .9rem; }
+    .actions { display: flex; flex-wrap: wrap; gap: .65rem; margin: 1.15rem 0; }
+    button, .continue { color: white; background: #175a47; border: 1px solid #175a47; border-radius: 8px; padding: .65rem .95rem; font: inherit; font-weight: 650; cursor: pointer; text-decoration: none; display: inline-block; }
+    button.secondary { color: #175a47; background: transparent; }
+    button:disabled { opacity: .52; cursor: wait; }
+    :focus-visible { outline: 3px solid #168571; outline-offset: 3px; }
+    #status { margin-top: .9rem; }
+    #status[data-stage=error] { color: #a22d36; }
+    [hidden] { display: none !important; }
+    @media (prefers-color-scheme: dark) {
+      :root { color: #e0f0ea; background: #111f1c; }
+      main { background: #192b25; border-color: #3a554b; }
+      #endpoint, .hint { color: #a8c3b9; }
+      button.secondary { color: #d3eee3; border-color: #659e8b; }
+      #status[data-stage=error] { color: #ff9a9f; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Connect with OAuth</h1>
+    <p id="endpoint"></p>
+    <p>You’ll sign in and review permissions on the provider’s website.</p>
+    <form id="setup" hidden>
+      <label for="method">Client registration</label>
+      <select id="method"></select>
+      <section id="hosted" hidden>
+        <label for="metadata-url">Public metadata URL</label>
+        <input id="metadata-url" type="url" placeholder="https://example.com/oauth/bridge-client.json">
+        <p class="hint">Enter the HTTPS address where you will host the JSON file. Download it, publish it at that address, then select Continue. The address itself is your client ID.</p>
+      </section>
+      <section id="registered" hidden>
+        <label for="client-id">Registered public client ID</label>
+        <input id="client-id" type="text" autocomplete="off">
+        <p class="hint">Register this redirect URI with the provider. <code id="redirect"></code></p>
+      </section>
+      <div class="actions">
+        <button id="submit" type="submit">Continue</button>
+        <button id="download" type="button" class="secondary" hidden>Download client metadata</button>
+      </div>
+    </form>
+    <a id="authorize" class="continue" target="_blank" rel="noopener noreferrer" hidden>Open provider sign-in</a>
+    <p id="status" role="status" aria-live="polite">Checking the provider’s registration options…</p>
+  </main>
+  <script nonce="SETUP_SCRIPT_NONCE">
+    const find = id => document.getElementById(id)
+    const form = find('setup')
+    const method = find('method')
+    const metadataUrl = find('metadata-url')
+    const clientId = find('client-id')
+    const download = find('download')
+    const submit = find('submit')
+    const status = find('status')
+    const authorize = find('authorize')
+    let details
+
+    function syncFields() {
+      const needsUrl = method.value === 'metadata'
+      const needsId = method.value === 'registered'
+      find('hosted').hidden = download.hidden = !needsUrl
+      find('registered').hidden = !needsId
+      metadataUrl.required = needsUrl
+      clientId.required = needsId
+    }
+    method.addEventListener('change', syncFields)
+
+    download.addEventListener('click', () => {
+      if (!metadataUrl.reportValidity()) return
+      const documentText = JSON.stringify({ client_id: metadataUrl.value.trim(), ...details.clientMetadata }, null, 2)
+      const url = URL.createObjectURL(new Blob([documentText + '\n'], { type: 'application/json' }))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'bridge-client.json'
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+    })
+
+    const stageMessages = {
+      ready: '',
+      working: 'Preparing authorization…',
+      consent: 'Complete sign-in and consent on the provider’s website, then return here.',
+      done: 'Connected. The bridge saved your authorization. You can close this tab.',
+    }
+    function show(result) {
+      status.dataset.stage = result.stage
+      status.textContent = result.message || stageMessages[result.stage] || ''
+      submit.disabled = result.stage === 'working' || result.stage === 'consent'
+      form.hidden = result.stage === 'done' || result.stage === 'consent'
+      authorize.hidden = result.stage !== 'consent'
+      if (result.authorizationUrl) authorize.href = result.authorizationUrl
+    }
+
+    async function poll() {
+      try {
+        const response = await fetch('./status')
+        const result = await response.json()
+        if (!details) {
+          details = result.details
+          find('endpoint').textContent = details.endpoint
+          find('redirect').textContent = details.clientMetadata.redirect_uris[0]
+          if (details.dynamic) method.add(new Option('Automatic registration', 'dynamic'))
+          if (details.hosted) method.add(new Option('Hosted client metadata (CIMD)', 'metadata'))
+          method.add(new Option('Already registered with the provider', 'registered'))
+          syncFields()
+        }
+        show(result)
+        if (result.stage !== 'done') setTimeout(poll, 450)
+      } catch {
+        show({ stage: 'done', message: 'The setup session has closed.' })
+      }
+    }
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault()
+      submit.disabled = true
+      const value = method.value === 'metadata' ? metadataUrl.value.trim() : clientId.value.trim()
+      try {
+        const response = await fetch('./authorize', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ method: method.value, value }),
+        })
+        if (!response.ok) show({ stage: 'error', message: (await response.json()).message })
+      } catch {
+        show({ stage: 'error', message: 'The setup session has closed.' })
+      }
+    })
+    poll()
+  </script>
+</body>
+</html>

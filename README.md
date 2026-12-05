@@ -4,7 +4,7 @@
 
 # mcp-stdio-http-bridge
 
-A zero-dependency Node.js bridge that exposes any **MCP Streamable HTTP** server as a local **stdio** MCP server. It is a single file, offline-tolerant, and caches the backend's tool list.
+A Node.js bridge that exposes an **MCP Streamable HTTP** server as a local **stdio** MCP server. It tolerates backend outages and caches the tool list. The bridge runs as a single file without dependencies in static-header mode. OAuth is available as an optional mode.
 
 ```
 ┌──────────────────────┐  stdio (JSON-RPC)  ┌───────────────────────────┐  HTTP / SSE  ┌──────────────────────────┐
@@ -40,11 +40,12 @@ Local HTTP MCP servers have a second problem: **they are often not running.** A 
 - **Tool-list cache on disk.** The last known backend tools are served while the backend is offline, so they are visible from the start of the session, even in clients that read the tool list only once.
 - **Always a fallback.** The pass-through tools (`<prefix>_status`, `<prefix>_list_tools`, `<prefix>_call`) reach every backend tool even when the client's tool list is stale.
 - **Optional auth header**, such as `"Authorization: Bearer <token>"`, or any other `Name: Value` header.
-- **Zero dependencies.** It is a single `.mjs` file with no `npm install` and no build step. It needs only Node.js 18+ (built-in `fetch`).
+- **Optional MCP OAuth.** When a server asks for OAuth, the bridge opens your browser for sign-in and consent, then saves and refreshes the credentials for you.
+- **No dependencies in static-header mode.** The single `.mjs` file runs with Node.js 18+ and needs no build step. OAuth mode uses Node.js 20+ and the npm dependencies from this repository.
 
 ## Requirements
 
-- **Node.js 18 or newer** (`node --version`)
+- **Node.js 18 or newer** for the standard bridge. For OAuth, use **Node.js 20 or newer**, npm, and a browser on the same machine as the bridge.
 - An MCP server that speaks **Streamable HTTP** (POST JSON-RPC, JSON or SSE replies). The legacy HTTP+SSE transport (separate `GET /sse` endpoint) is not supported.
 
 ## Installation
@@ -166,6 +167,70 @@ Any client that can launch a stdio MCP server works. The command is always:
 node <path>/mcp-stdio-http-bridge.mjs <url> ["<HeaderName>: <HeaderValue>"]
 ```
 
+## OAuth setup
+
+OAuth runs between the bridge and the HTTPS MCP endpoint. Your MCP client still launches the bridge over stdio. The endpoint must issue an OAuth challenge during initialization and publish protected-resource and authorization-server metadata with PKCE S256.
+
+On Windows, double-click [Connect-MCP.bat](Connect-MCP.bat). It installs the OAuth dependencies if needed, asks for the MCP server URL, and opens the provider’s sign-in page when automatic registration is available. You’ll need Node.js 20 or newer with npm. After authorization, add the same endpoint to your MCP client using the entry below.
+
+Automatic setup uses the bridge’s public client metadata when the provider supports CIMD and the document is available over HTTPS. Otherwise, a provider that advertises Dynamic Client Registration lets the bridge obtain a client ID directly. If neither automatic option is available, the bridge shows its local setup page for manual registration.
+
+### Configure the MCP client
+
+1. Clone the repository. In its directory, run `npm ci`.
+2. Configure your client with the script path and the HTTPS endpoint. When the endpoint responds with a Bearer challenge containing `resource_metadata`, the bridge discovers OAuth and opens your browser. A provider with Dynamic Client Registration can take you straight to sign-in. When registration needs your input, the bridge opens its local setup page first. Use `--oauth` to select OAuth explicitly for servers that advertise their metadata only at a well-known URL.
+
+   ```json
+   {
+     "mcpServers": {
+       "example": {
+         "command": "node",
+         "args": [
+           "/absolute/path/to/mcp-stdio-http-bridge.mjs",
+           "https://mcp.example.com/mcp"
+         ],
+         "env": {
+           "BRIDGE_STATUS_TOOL": "example_status"
+         }
+       }
+     }
+   }
+   ```
+
+You can open the setup page explicitly with this command.
+
+```bash
+node mcp-stdio-http-bridge.mjs setup https://mcp.example.com/mcp
+```
+
+The page shows the registration methods advertised by the provider. OAuth needs a client ID before the provider can show its sign-in page.
+
+| Setup option | What to do |
+|---|---|
+| Automatic registration | Select Continue. The bridge obtains a client ID from the provider through Dynamic Client Registration. |
+| Hosted client metadata (CIMD) | Enter the planned public HTTPS URL, download the generated JSON, and publish it at that address. The setup page checks the document before continuing. The URL itself is the client ID. [Example metadata](oauth-client-metadata.example.json) |
+| Already registered with the provider | Register a public client through the provider with the redirect URI shown on the setup page, then enter its client ID. |
+
+Select **Open provider sign-in** when it appears and review the requested permissions on the provider’s website. The bridge saves the working registration with the credentials for this endpoint and OS user. If it cannot launch the browser, it prints the setup or sign-in URL in the bridge log.
+
+To sign in again using the saved registration or the environment settings, run the login command.
+
+```bash
+node mcp-stdio-http-bridge.mjs login https://mcp.example.com/mcp
+```
+
+Run `node mcp-stdio-http-bridge.mjs login` from an interactive terminal to be prompted for the endpoint.
+
+Use the same endpoint, OS user, and any OAuth environment settings for terminal login and the MCP client. Explicit client ID settings take precedence over a registration saved by the setup page. The setup page and sign-in callback listen on `127.0.0.1`. If callback port 8765 is in use, set `BRIDGE_OAUTH_PORT` to another port and update the redirect URI in the corresponding registration or metadata document.
+
+On Windows the bridge encrypts saved credentials with DPAPI for the current Windows user and stores them under `%LOCALAPPDATA%\mcp-stdio-http-bridge\oauth`. On macOS and Linux, it stores credentials under `$XDG_STATE_HOME/mcp-stdio-http-bridge/oauth` or `~/.local/state/mcp-stdio-http-bridge/oauth` using owner-only file and directory permissions. The bridge handles tokens. Your username and password stay with the provider in the browser. The tool-list cache is separate.
+
+When an access token is rejected with HTTP 401, the bridge uses the refresh token if the server issued one, then retries once. If initialization succeeds locally but the status tool reports `AUTH_REQUIRED`, rerun the login command. The running bridge reads the replacement credentials automatically. For HTTP 403 with `insufficient_scope`, rerun login with `BRIDGE_OAUTH_SCOPE` set to the scopes required by the server.
+
+### Project client metadata
+
+[oauth-client-metadata.json](oauth-client-metadata.json) is the bridge’s public client document. Automatic CIMD becomes available when its exact `client_id` URL serves this file as JSON with HTTP 200. This is a one-time publication step for the project maintainer. The document contains the bridge’s name, OAuth capabilities, and loopback redirect URI. It can be shared by all installations that use the default callback.
+
 ## Configuration
 
 **Command-line arguments**
@@ -173,7 +238,7 @@ node <path>/mcp-stdio-http-bridge.mjs <url> ["<HeaderName>: <HeaderValue>"]
 | Position | Required | Meaning |
 |---|---|---|
 | 1 | yes | Backend URL, e.g. `http://127.0.0.1:9094/` or `https://api.alphaxiv.org/mcp/v1` |
-| 2 | no | One extra HTTP header as `"Name: Value"`, e.g. `"Authorization: Bearer abc123"`. It is split at the **first** `:`, so values may contain colons. It is sent on every request to the backend. |
+| 2 | no | Use `--oauth` or supply one extra HTTP header as `"Name: Value"`, e.g. `"Authorization: Bearer <YOUR_TOKEN>"`. The header is split at the first colon and sent on every request to the backend. |
 
 **Environment variables** (the `"env"` block in the JSON config; values are strings)
 
@@ -184,6 +249,12 @@ node <path>/mcp-stdio-http-bridge.mjs <url> ["<HeaderName>: <HeaderValue>"]
 | `BRIDGE_STATUS_TOOL` | `bridge_status` | Name of the local status tool (`""` = none). Also sets the prefix of the other local tools |
 | `BRIDGE_TOOL_PREFIX` | derived from the status tool | Overrides the prefix for `<prefix>_call` / `<prefix>_list_tools` |
 | `BRIDGE_CACHE_DIR` | `.bridge-cache` next to the script | Where the tool-list cache is stored |
+| `BRIDGE_OAUTH_PORT` | `8765` | Local browser callback port. Must match the redirect URI registered with the authorization server. |
+| `BRIDGE_OAUTH_AUTO_LOGIN` | enabled | Set to `0` to keep background bridge processes from opening a browser. Use the explicit `setup` or `login` command. |
+| `BRIDGE_OAUTH_CLIENT_ID` | unset | ID of a pre-registered public OAuth client. |
+| `BRIDGE_OAUTH_CLIENT_METADATA_URL` | unset | Public HTTPS URL of the Client ID Metadata Document. Use it in place of `BRIDGE_OAUTH_CLIENT_ID`. |
+| `BRIDGE_OAUTH_ISSUER` | discovered | Expected authorization-server issuer. If set, it must exactly match the published issuer. |
+| `BRIDGE_OAUTH_SCOPE` | discovered | Space-separated scopes to request during browser login. Overrides the scope advertised by the server. |
 
 > **Tip:** If you run several bridges, give each one a distinct `BRIDGE_STATUS_TOOL` (e.g. `x64dbg_status`, `x32dbg_status`). Otherwise every server exposes tools with the same names (`bridge_status`, `bridge_call`, …) and the model can't tell them apart. If a backend tool happens to have the same name as a local tool, the local one wins and the backend tool is hidden.
 
@@ -246,6 +317,8 @@ Every bridge also exposes three local tools, named after the prefix:
 | Tools never appear | The cache is empty and the client ignores `list_changed`. Start the backend, call `<prefix>_list_tools`, then open a new session. |
 | Every call returns `OFFLINE: … connection refused` | The backend isn't listening on that host and port. Check the URL, including the trailing `/` or `/mcp` path. |
 | `HTTP 401/403 from backend` | Wrong or missing auth header or token. |
+| `AUTH_REQUIRED` | Run the OAuth login command for the same endpoint and client settings. Check the OS user and the issuer setting if credentials were already saved. |
+| OAuth login says the server requires a client ID or metadata document | Open the local interface with the `setup` command and follow the registration option described in [OAuth setup](#oauth-setup). |
 | `HTTP 404` on every call | Wrong endpoint path, or the server uses the legacy SSE transport. |
 
 **Logs.** The bridge writes to stderr with the prefix `[mcp-stdio-http-bridge]`. Claude Desktop stores them at:
@@ -255,7 +328,8 @@ Every bridge also exposes three local tools, named after the prefix:
 
 ## Limitations
 
-- One extra HTTP header only. OAuth flows are not supported (static tokens only).
+- Static-header mode accepts one extra HTTP header.
+- OAuth mode supports interactive public clients using Authorization Code with PKCE S256 and Bearer tokens. OAuth authorization must be discoverable at initialization. Client secrets, client credentials grants, DPoP, and interactive per-tool OAuth prompts are outside this mode.
 - Only the client → server direction is relayed, including server responses and SSE streams on POST. The standalone `GET` SSE stream for unsolicited server-to-client messages is not opened. As a result, server-initiated requests (sampling, elicitation, roots) and notifications sent outside a POST response don't reach the client.
 - The bridge doesn't send an HTTP `DELETE` to end the session when it exits. The backend expires the session on its own.
 - Only the Streamable HTTP transport is supported, not the legacy HTTP+SSE transport.
