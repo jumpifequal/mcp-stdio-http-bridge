@@ -37,11 +37,12 @@
 
 import readline from 'node:readline'
 import { createInterface as createPrompt } from 'node:readline/promises'
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const BRIDGE_VERSION = '2.2.0'
+const BRIDGE_VERSION = '2.2.1'
 const [, , firstArg, secondArg, extraArg] = process.argv
 const login = firstArg === 'login'
 const setup = firstArg === 'setup'
@@ -139,6 +140,7 @@ let clientInitialized = false // client sent notifications/initialized
 let lastError = null
 let probeTimer = null
 let internalId = 0
+let toolListRefresh = null
 
 function log(...args) {
   process.stderr.write('[mcp-stdio-http-bridge] ' + args.join(' ') + '\n')
@@ -413,18 +415,21 @@ function loadCachedTools() {
 }
 
 function saveCachedTools(tools) {
+  const temporary = `${CACHE_FILE}.${randomUUID()}.tmp`
   try {
     const clean = tools.filter((t) => !LOCAL_TOOLS.has(t.name))
     fs.mkdirSync(CACHE_DIR, { recursive: true })
-    fs.writeFileSync(CACHE_FILE, JSON.stringify(clean, null, 1))
+    fs.writeFileSync(temporary, JSON.stringify(clean, null, 1), { flag: 'wx' })
+    fs.renameSync(temporary, CACHE_FILE)
   } catch (err) {
     log('cannot write tool cache:', err.message)
+    try { fs.rmSync(temporary, { force: true }) } catch {}
   }
 }
 
-function mergeTools(backendTools) {
+function mergeTools(backendTools, includeLocal = true) {
   const out = backendTools.filter((t) => !LOCAL_TOOLS.has(t.name))
-  return out.concat(localToolDefs())
+  return includeLocal ? out.concat(localToolDefs()) : out
 }
 
 // POST an internal request and return the JSON-RPC response with the same id.
@@ -445,13 +450,19 @@ async function request(method, params) {
   return out
 }
 
-// Online-only helper with offline/session-loss handling. Returns response or null.
-async function backendRequest(method, params) {
+class BackendSessionChanged extends Error {}
+
+// Retry the whole operation so a catalog retry starts with a fresh cursor.
+async function withBackendRetry(operation) {
   for (let attempt = 0; attempt < 2; attempt++) {
     if (!(await ensureBackend())) return null
     try {
-      return await request(method, params)
+      return await operation()
     } catch (err) {
+      if (err instanceof BackendSessionChanged) {
+        if (attempt === 0) continue
+        throw err
+      }
       if ((err.status === 404 || err.status === 400) && attempt === 0) {
         backendReady = false
         continue
@@ -464,16 +475,49 @@ async function backendRequest(method, params) {
   return null
 }
 
-async function warmCache() {
-  try {
-    const r = await request('tools/list', {})
-    if (Array.isArray(r.result?.tools)) {
-      saveCachedTools(r.result.tools)
-      log(`cached ${r.result.tools.length} backend tools -> ${CACHE_FILE}`)
+async function collectTools() {
+  const session = backendInit
+  const tools = new Map()
+  const cursors = new Set()
+  let cursor
+  while (true) {
+    const page = await request('tools/list', cursor === undefined ? {} : { cursor })
+    if (!backendReady || backendInit !== session) {
+      throw new BackendSessionChanged('The backend session changed while listing tools.')
     }
-  } catch (err) {
-    log('warmCache failed:', err.message)
+    if (page.error) return page
+    const { tools: pageTools, nextCursor } = page.result ?? {}
+    if (!Array.isArray(pageTools) || pageTools.some((tool) => typeof tool?.name !== 'string')) {
+      return { error: { message: 'The backend returned an invalid tools/list page.' } }
+    }
+    for (const tool of pageTools) {
+      if (!tools.has(tool.name)) tools.set(tool.name, tool)
+    }
+    if (nextCursor == null) return { result: { tools: [...tools.values()] } }
+    if (typeof nextCursor !== 'string' || cursors.has(nextCursor)) {
+      return { error: { message: 'The backend returned an invalid or repeated tools/list cursor.' } }
+    }
+    cursors.add(nextCursor)
+    cursor = nextCursor
   }
+}
+
+function refreshTools() {
+  toolListRefresh ??= withBackendRetry(collectTools)
+    .then((response) => {
+      if (response?.result) {
+        saveCachedTools(response.result.tools)
+        log(`cached ${response.result.tools.length} backend tools -> ${CACHE_FILE}`)
+      }
+      return response
+    })
+    .finally(() => { toolListRefresh = null })
+  return toolListRefresh
+}
+
+function warmCache() {
+  if (toolListRefresh) return
+  refreshTools().catch((err) => log('warmCache failed:', err.message))
 }
 
 function offlineToolError(m) {
@@ -485,6 +529,9 @@ function answerOffline(m) {
     case 'ping':
       return reply(m, {})
     case 'tools/list':
+      if (m.params?.cursor !== undefined) {
+        return replyError(m, -32602, 'The backend cursor is unavailable offline. Restart tools/list without a cursor.')
+      }
       return reply(m, { tools: mergeTools(loadCachedTools()) })
     case 'tools/call':
       return offlineToolError(m)
@@ -531,10 +578,14 @@ async function forwardOnce(m) {
     return { ok: false, status: res.status, text }
   }
   const isToolsList = m.method === 'tools/list'
+  const firstPage = m.params?.cursor === undefined
   await readMessages(res, (out) => {
     if (isToolsList && out.id === m.id && Array.isArray(out.result?.tools)) {
-      saveCachedTools(out.result.tools)
-      out.result.tools = mergeTools(out.result.tools)
+      if (firstPage && !toolListRefresh) {
+        if (out.result.nextCursor == null) saveCachedTools(out.result.tools)
+        else warmCache()
+      }
+      out.result.tools = mergeTools(out.result.tools, firstPage)
     }
     send(out)
   })
@@ -603,7 +654,7 @@ async function handleLocalTool(m) {
       const online = await ensureBackend()
       reply(m, { content: [{ type: 'text', text: statusText() }], isError: !online })
     } else if (name === LIST_TOOL) {
-      const r = await backendRequest('tools/list', {})
+      const r = await refreshTools()
       if (!r) {
         const cached = loadCachedTools()
         return reply(m, {
@@ -613,12 +664,11 @@ async function handleLocalTool(m) {
       }
       if (r.error) return reply(m, { content: [{ type: 'text', text: `tools/list error: ${r.error.message}` }], isError: true })
       const tools = (r.result?.tools || []).filter((t) => !LOCAL_TOOLS.has(t.name))
-      saveCachedTools(tools)
       reply(m, { content: [{ type: 'text', text: JSON.stringify(tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema }))) }] })
     } else if (name === CALL_TOOL) {
       if (!args.tool || typeof args.tool !== 'string')
         return reply(m, { content: [{ type: 'text', text: `"tool" (string) is required. Use ${LIST_TOOL} to see available tools.` }], isError: true })
-      const r = await backendRequest('tools/call', { name: args.tool, arguments: args.arguments || {} })
+      const r = await withBackendRetry(() => request('tools/call', { name: args.tool, arguments: args.arguments || {} }))
       if (!r) return offlineToolError(m)
       if (r.error) return reply(m, { content: [{ type: 'text', text: `backend error ${r.error.code}: ${r.error.message}` }], isError: true })
       reply(m, r.result)

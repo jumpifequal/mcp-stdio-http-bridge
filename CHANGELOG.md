@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.1 · 2026-12-05
+
+### Fixed
+
+- The offline cache and `bridge_list_tools` now follow every page of the backend tool catalog and deduplicate tools by name.
+- Incomplete refreshes preserve the last saved catalog. If the backend session expires halfway through a refresh, the bridge starts again at the first page.
+- Regular `tools/list` clients keep the backend's pagination cursors and receive the bridge's own tools on the first page.
+
 ## 2.2.0 · 2026-12-05
 
 ### Added

@@ -283,7 +283,9 @@ When a backend restarts, it forgets its old `Mcp-Session-Id` and replies with HT
 
 Some clients read `tools/list` **only once** at session start and ignore `notifications/tools/list_changed`. Cowork's device proxy is one of them. Without a workaround, a session started before the backend app was opened would never see the backend's tools.
 
-To avoid that, the bridge saves every tool list it receives to `.bridge-cache/<url>.tools.json`, where every non-alphanumeric run in the URL becomes `_` (e.g. `http://127.0.0.1:9094/` → `http_127_0_0_1_9094_.tools.json`). The cache is refreshed on every successful connection and every `tools/list`. While the backend is offline, `tools/list` returns the **cached** list. The real tools are therefore visible from the first moment of the session, even if the app isn't running yet. When one of them is called, the bridge connects lazily. If the backend is up by then, the call succeeds. If not, it returns a clear `OFFLINE` message.
+To avoid that, the bridge saves the complete tool catalog to `.bridge-cache/<url>.tools.json`, where every non-alphanumeric run in the URL becomes `_` (e.g. `http://127.0.0.1:9094/` → `http_127_0_0_1_9094_.tools.json`). The bridge refreshes the cache on each successful connection and when a client requests the first page of `tools/list`. For paginated catalogs, it follows all cursors and replaces the cache only after the final page. If a refresh fails midway, the last saved catalog stays available. Online clients still receive the backend’s original cursors.
+
+While the backend is offline, `tools/list` returns the cached catalog. When a client calls a tool, the bridge attempts to reconnect. If the backend is still unavailable, the call returns an `OFFLINE` message.
 
 ➡️ **Run each backend once with the bridge connected** so the cache is populated. After that, start order no longer matters.
 
@@ -294,7 +296,7 @@ Every bridge also exposes three local tools, named after the prefix:
 | Tool | What it does |
 |---|---|
 | `<prefix>_status` | Reports whether the backend is reachable and forces an immediate reconnect attempt |
-| `<prefix>_list_tools` | Returns the backend's **live** tool list (name, description, schema) and refreshes the cache |
+| `<prefix>_list_tools` | Returns the complete **live** tool catalog across all backend pages (name, description, schema) and refreshes the cache |
 | `<prefix>_call` | Invokes any backend tool by name: `{ "tool": "<name>", "arguments": { … } }` |
 
 `_list_tools` and `_call` are the safety net. Even when the client's tool list is empty or stale, for example because a new backend version added tools, the model can discover and call every backend tool through them without a new session.
