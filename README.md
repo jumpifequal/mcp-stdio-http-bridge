@@ -6,6 +6,8 @@
 
 A Node.js bridge that exposes an **MCP Streamable HTTP** server as a local **stdio** MCP server. It tolerates backend outages and caches the tool list. The bridge runs as a single file without dependencies in static-header mode. OAuth is available as an optional mode.
 
+[Changelog](CHANGELOG.md)
+
 ```
 ┌──────────────────────┐  stdio (JSON-RPC)  ┌───────────────────────────┐  HTTP / SSE  ┌──────────────────────────┐
 │ MCP client           │ ◄────────────────► │ mcp-stdio-http-bridge.mjs │ ◄──────────► │ Local / private HTTP MCP │

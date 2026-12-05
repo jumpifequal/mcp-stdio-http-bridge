@@ -1,0 +1,15 @@
+# Changelog
+
+## 2.2.0 · 2026-12-05
+
+### Added
+
+- MCP OAuth for HTTPS endpoints using Authorization Code with PKCE S256.
+- Automatic OAuth discovery and registration through hosted Client ID Metadata Documents or Dynamic Client Registration, plus a local setup page for pre-registered public clients.
+- `Connect-MCP.bat` for interactive Windows setup. It installs the OAuth dependencies when needed, prompts for the MCP server URL, and opens the provider’s sign-in page.
+- Saved OAuth sessions with automatic refresh when a refresh token is available. Windows credentials are encrypted with DPAPI. macOS and Linux use owner-only files in the OS user’s state directory.
+- Regression tests for registration, callback validation, credential storage, and concurrent token refresh.
+
+### Compatibility
+
+- The standard bridge runs with Node.js 18+ in static-header mode. OAuth requires Node.js 20+ and the npm dependencies from the lockfile.

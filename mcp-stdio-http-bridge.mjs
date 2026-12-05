@@ -41,7 +41,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const BRIDGE_VERSION = '2.1.0'
+const BRIDGE_VERSION = '2.2.0'
 const [, , firstArg, secondArg, extraArg] = process.argv
 const login = firstArg === 'login'
 const setup = firstArg === 'setup'
