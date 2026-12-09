@@ -26,6 +26,7 @@ async function unusedPort() {
 async function exerciseSetup(t, registration) {
   const dynamic = registration === 'dynamic'
   const project = registration === 'project'
+  const override = registration === 'override'
   const expectedClientId = dynamic ? 'registered-test-client' : project ? projectDocument.client_id : clientId
   const tempParent = path.resolve(tmpdir())
   const temp = await mkdtemp(path.join(tempParent, 'mcp-bridge-oauth-test-'))
@@ -38,7 +39,7 @@ async function exerciseSetup(t, registration) {
     XDG_STATE_HOME: temp,
     BRIDGE_OAUTH_PORT: port,
     BRIDGE_OAUTH_CLIENT_ID: undefined,
-    BRIDGE_OAUTH_CLIENT_METADATA_URL: undefined,
+    BRIDGE_OAUTH_CLIENT_METADATA_URL: override ? clientId : undefined,
     BRIDGE_OAUTH_ISSUER: issuer,
     BRIDGE_OAUTH_SCOPE: 'read',
   }
@@ -58,6 +59,7 @@ async function exerciseSetup(t, registration) {
   let activeToken
   let refreshes = 0
   let registrations = 0
+  let projectMetadataRequests = 0
   async function submitRegistration(setupUrl) {
     const page = await actualFetch(setupUrl)
     assert.equal(page.status, 200)
@@ -96,7 +98,7 @@ async function exerciseSetup(t, registration) {
     if (!direct && !String(output).startsWith('Open this URL to set up OAuth')) return true
     const url = new URL(String(output).trim().split('\n').at(-1))
     browserFlow = (async () => {
-      assert.equal(direct, project)
+      assert.equal(direct, project || override)
       const authorization = direct ? url : await submitRegistration(url)
       assert.equal(authorization.origin + authorization.pathname, issuer + '/authorize')
       assert.equal(authorization.searchParams.get('redirect_uri'), redirectUri)
@@ -133,6 +135,7 @@ async function exerciseSetup(t, registration) {
         return Response.json({ resource, authorization_servers: [issuer] })
       case projectDocument.client_id:
         assert.ok(!dynamic)
+        projectMetadataRequests++
         return project
           ? Response.json({ ...projectDocument, redirect_uris: [redirectUri] })
           : new Response(null, { status: 404 })
@@ -187,7 +190,7 @@ async function exerciseSetup(t, registration) {
   const init = { method: 'POST', headers: {}, body: '{}' }
   const bridge = await createOAuth(resource, { protocolVersion: '2025-06-18' })
   await assert.rejects(bridge.post(init), /OAuth login required/)
-  if (project) {
+  if (project || override) {
     await bridge.login()
   } else {
     if (!dynamic) await assert.rejects(bridge.login(), { code: 'BRIDGE_OAUTH_SETUP_REQUIRED' })
@@ -195,6 +198,7 @@ async function exerciseSetup(t, registration) {
   }
   await browserFlow
   assert.equal(registrations, dynamic ? 1 : 0)
+  assert.equal(projectMetadataRequests, project || registration === 'metadata' ? 1 : 0)
   if (process.platform === 'win32') {
     const savedDir = path.join(temp, 'mcp-stdio-http-bridge', 'oauth')
     const [savedFile] = await readdir(savedDir)
@@ -216,7 +220,7 @@ async function exerciseSetup(t, registration) {
   assert.equal(refreshes, 2)
 }
 
-for (const registration of ['project', 'metadata', 'dynamic']) {
+for (const registration of ['project', 'override', 'metadata', 'dynamic']) {
   test(`OAuth setup via ${registration}, protected storage, and token rotation`, { timeout: 20_000 },
     t => exerciseSetup(t, registration))
 }

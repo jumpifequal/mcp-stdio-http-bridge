@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.2 · 2026-12-09
+
+### Fixed
+
+- Read the default OAuth client ID from the bundled `oauth-client-metadata.json`. The `BRIDGE_OAUTH_CLIENT_METADATA_URL` override still takes precedence.
+
 ## 2.2.1 · 2026-12-05
 
 ### Fixed

@@ -9,7 +9,6 @@ import path from 'node:path'
 const AUTH_TIMEOUT_MS = 15_000
 const CALLBACK_TIMEOUT_MS = 5 * 60_000
 const CALLBACK_PATH = '/oauth/callback'
-const PROJECT_METADATA = 'https://cdn.jsdelivr.net/gh/jumpifequal/mcp-stdio-http-bridge@main/oauth-client-metadata.json'
 const WINDOWS = process.platform === 'win32'
 
 class OAuthError extends Error {}
@@ -354,8 +353,11 @@ async function setupRegistration(selection, metadata, redirectUrl) {
 async function automaticRegistration(metadata, redirectUrl) {
   if (!metadata.client_id_metadata_document_supported) return {}
   try {
-    await validateClientMetadata(PROJECT_METADATA, redirectUrl, 3000)
-    return { clientMetadataUrl: PROJECT_METADATA }
+    const document = JSON.parse(await readFile(new URL('./oauth-client-metadata.json', import.meta.url), 'utf8'))
+    const clientId = document?.client_id
+    if (typeof clientId !== 'string' || !clientId) return {}
+    await validateClientMetadata(clientId, redirectUrl, 3000)
+    return { clientMetadataUrl: clientId }
   } catch {
     // Providers that also advertise DCR can still register the client automatically.
     return {}

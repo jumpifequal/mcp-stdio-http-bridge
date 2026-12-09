@@ -231,7 +231,7 @@ When an access token is rejected with HTTP 401, the bridge uses the refresh toke
 
 ### Project client metadata
 
-[oauth-client-metadata.json](oauth-client-metadata.json) is the bridge’s public client document. Automatic CIMD becomes available when its exact `client_id` URL serves this file as JSON with HTTP 200. This is a one-time publication step for the project maintainer. The document contains the bridge’s name, OAuth capabilities, and loopback redirect URI. It can be shared by all installations that use the default callback.
+[oauth-client-metadata.json](oauth-client-metadata.json) defines the default CIMD client ID. The bridge reads `client_id` from the bundled file. Automatic CIMD works when that exact URL serves the document as JSON with HTTP 200. Maintainers can change the default by updating the file and publishing it at the matching URL. Set `BRIDGE_OAUTH_CLIENT_METADATA_URL` to override the bundled value for an installation.
 
 ## Configuration
 

@@ -1,6 +1,6 @@
 {
   "name": "mcp-stdio-http-bridge",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "private": true,
   "dependencies": {
     "@modelcontextprotocol/client": "2.4.0",
