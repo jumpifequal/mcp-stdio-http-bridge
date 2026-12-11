@@ -353,7 +353,7 @@ async function setupRegistration(selection, metadata, redirectUrl) {
 async function automaticRegistration(metadata, redirectUrl) {
   if (!metadata.client_id_metadata_document_supported) return {}
   try {
-    const document = JSON.parse(await readFile(new URL('./oauth-client-metadata.json', import.meta.url), 'utf8'))
+    const document = JSON.parse(await readFile(new URL('../oauth-client-metadata.json', import.meta.url), 'utf8'))
     const clientId = document?.client_id
     if (typeof clientId !== 'string' || !clientId) return {}
     await validateClientMetadata(clientId, redirectUrl, 3000)
@@ -454,12 +454,15 @@ export async function createOAuth(endpoint, initializeParams) {
         await saveAuthorization(discovery, registration, reportAuthorization)
       }, openBrowser ? openAuthorizationUrl : undefined)
     },
-    async post(init) {
-      const send = tokens => fetch(serverUrl, {
-        ...init,
-        headers: { ...init.headers, Authorization: `Bearer ${tokens.access_token}` },
-        redirect: 'error',
-      })
+    async post(init, beforeSend = () => {}) {
+      const send = tokens => {
+        beforeSend()
+        return fetch(serverUrl, {
+          ...init,
+          headers: { ...init.headers, Authorization: `Bearer ${tokens.access_token}` },
+          redirect: 'error',
+        })
+      }
       const credentials = await readCredentials()
       checkSavedTokens(credentials)
       const response = await send(credentials.tokens)
@@ -467,6 +470,7 @@ export async function createOAuth(endpoint, initializeParams) {
       await response.body?.cancel()
 
       const updated = await updateCredentials(lockfile, file, readCredentials, async (current, save) => {
+        beforeSend()
         checkSavedTokens(current)
         if (current.tokens.access_token !== credentials.tokens.access_token) return current
         const issuer = credentials.tokens.issuer

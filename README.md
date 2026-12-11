@@ -134,11 +134,25 @@ Add one entry per backend under `mcpServers`. Each entry runs its own bridge pro
 }
 ```
 
-A ready-to-edit version for x64dbg, x32dbg and Malcat is in [`claude_desktop_config.example.json`](claude_desktop_config.example.json): replace `<path_to>` and `<YOUR_TOKEN>`, then merge its `mcpServers` entries into your config.
+A ready-to-edit version for x64dbg, x32dbg and Malcat is in [`claude_desktop_config.example.json`](examples/claude_desktop_config.example.json): replace `<path_to>` and `<YOUR_TOKEN>`, then merge its `mcpServers` entries into your config.
 
 With these settings, the model sees the backend tools plus `x64dbg_status` / `x64dbg_list_tools` / `x64dbg_call`, and the same set for `x32dbg_*` and `alphaxiv_*`.
 
 Then **quit Claude Desktop completely**, including the system-tray or menu-bar icon, and start it again. Open a new conversation or Cowork session.
+
+### Admin panel for Windows
+
+Double-click [Manage-MCP-Servers.bat](Manage-MCP-Servers.bat) in the bridge checkout used by Claude Desktop. The panel runs on Python 3.8 or newer with Tkinter. Select one or more servers and press **Disattiva** to turn them off or **Riattiva** to turn them back on. **Ricarica** reloads the list from Claude Desktop's config.
+
+![MCP Bridge admin panel with sample servers and a fictional configuration path](assets/admin-panel.png)
+
+The panel automatically picks the most recently active readable Claude Desktop config in Windows AppData, including current and earlier MSIX locations. It uses the config and application log timestamps as signals and shows which file it selected. Use **Scegli file…** for a config stored elsewhere or select another detected file from the dropdown. The panel remembers a manual selection under your Windows user profile. Choose **Rilevamento automatico** in the dropdown to restore automatic selection, or use `Manage-MCP-Servers.bat --config "C:\path\to\claude_desktop_config.json"` for a one-time override.
+
+The list shows servers that use this bridge checkout. The panel saves changes in the bridge's `.bridge-disabled` folder and reads Claude's JSON without modifying it. The setting is per backend URL and applies to any client using that URL through the same bridge folder.
+
+A disabled server returns an empty tool list, including any previously cached tools and the local pass-through tools. The bridge rejects new calls to it and signals a tool-list change. If Claude Desktop or Cowork still shows the old catalog, fully quit Claude Desktop from the system tray before reopening it and starting a new conversation.
+
+Use **Collega OAuth…** to sign in or register an OAuth server through the same panel. Selecting one managed server fills in its endpoint. You can also enter a different HTTPS endpoint. The panel runs the bridge's OAuth flow in your browser and uses npm to install its dependencies if needed. OAuth requires Node.js 20 or newer.
 
 ### Claude Code
 
@@ -210,7 +224,7 @@ The page shows the registration methods advertised by the provider. OAuth needs 
 | Setup option | What to do |
 |---|---|
 | Automatic registration | Select Continue. The bridge obtains a client ID from the provider through Dynamic Client Registration. |
-| Hosted client metadata (CIMD) | Enter the planned public HTTPS URL, download the generated JSON, and publish it at that address. The setup page checks the document before continuing. The URL itself is the client ID. [Example metadata](oauth-client-metadata.example.json) |
+| Hosted client metadata (CIMD) | Enter the planned public HTTPS URL, download the generated JSON, and publish it at that address. The setup page checks the document before continuing. The URL itself is the client ID. [Example metadata](examples/oauth-client-metadata.example.json) |
 | Already registered with the provider | Register a public client through the provider with the redirect URI shown on the setup page, then enter its client ID. |
 
 Select **Open provider sign-in** when it appears and review the requested permissions on the provider’s website. The bridge saves the working registration with the credentials for this endpoint and OS user. If it cannot launch the browser, it prints the setup or sign-in URL in the bridge log.
@@ -232,6 +246,8 @@ When an access token is rejected with HTTP 401, the bridge uses the refresh toke
 ### Project client metadata
 
 [oauth-client-metadata.json](oauth-client-metadata.json) defines the default CIMD client ID. The bridge reads `client_id` from the bundled file. Automatic CIMD works when that exact URL serves the document as JSON with HTTP 200. Maintainers can change the default by updating the file and publishing it at the matching URL. Set `BRIDGE_OAUTH_CLIENT_METADATA_URL` to override the bundled value for an installation.
+
+The OAuth implementation and setup page live in `backend/`. Sample JSON files live in `examples/`. The Git-ignored `local/` directory is available for personal config copies and shortcuts.
 
 ## Configuration
 

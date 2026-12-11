@@ -37,7 +37,7 @@
 
 import readline from 'node:readline'
 import { createInterface as createPrompt } from 'node:readline/promises'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -69,7 +69,7 @@ let oauthInitialization
 let browserLoginStarted = false
 let browserLoginError
 async function enableOAuth() {
-  oauthInitialization ??= import('./oauth.mjs')
+  oauthInitialization ??= import('./backend/oauth.mjs')
     .catch((error) => {
       if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error
       throw new Error('OAuth requires a checkout of the bridge repository with npm ci completed.')
@@ -123,8 +123,10 @@ const PREFIX = process.env.BRIDGE_TOOL_PREFIX || (STATUS_TOOL ? STATUS_TOOL.repl
 const CALL_TOOL = `${PREFIX}_call`
 const LIST_TOOL = `${PREFIX}_list_tools`
 const LOCAL_TOOLS = new Set([STATUS_TOOL, CALL_TOOL, LIST_TOOL].filter(Boolean))
-const CACHE_DIR = process.env.BRIDGE_CACHE_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), '.bridge-cache')
+const BRIDGE_DIR = path.dirname(fileURLToPath(import.meta.url))
+const CACHE_DIR = process.env.BRIDGE_CACHE_DIR || path.join(BRIDGE_DIR, '.bridge-cache')
 const CACHE_FILE = path.join(CACHE_DIR, url.replace(/[^a-z0-9]+/gi, '_') + '.tools.json')
+const DISABLED_FILE = path.join(BRIDGE_DIR, '.bridge-disabled', createHash('sha256').update(url).digest('hex'))
 function numEnv(name, def) {
   const v = Number(process.env[name])
   return Number.isFinite(v) && v >= 0 ? v : def
@@ -168,6 +170,26 @@ function notifyToolsChanged() {
   if (clientInitialized) send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
 }
 
+class BridgeDisabled extends Error {}
+
+function isDisabled() {
+  return fs.existsSync(DISABLED_FILE)
+}
+
+function assertEnabled() {
+  if (isDisabled()) throw new BridgeDisabled()
+}
+
+let wasDisabled = isDisabled()
+fs.watchFile(DISABLED_FILE, { persistent: false, interval: 1000 }, () => {
+  const disabled = isDisabled()
+  if (disabled === wasDisabled) return
+  wasDisabled = disabled
+  if (disabled) stopProbe()
+  else if (!backendReady) startProbe()
+  notifyToolsChanged()
+})
+
 function describeFetchError(err) {
   if (err?.code === 'BRIDGE_OAUTH_LOGIN_REQUIRED') return err.message
   const code = err?.cause?.code || err?.code || err?.name
@@ -179,13 +201,14 @@ function describeFetchError(err) {
 // ---------------------------------------------------------------- HTTP helpers
 async function postWithOAuth(init) {
   try {
-    const response = await oauth.post(init)
+    const response = await oauth.post(init, assertEnabled)
     if (response.ok && browserLoginError) {
       browserLoginStarted = false
       browserLoginError = undefined
     }
     return response
   } catch (error) {
+    assertEnabled()
     if (error.code !== 'BRIDGE_OAUTH_LOGIN_REQUIRED' || process.env.BRIDGE_OAUTH_AUTO_LOGIN === '0') throw error
     if (!browserLoginStarted) {
       browserLoginStarted = true
@@ -208,6 +231,7 @@ async function postWithOAuth(init) {
 }
 
 async function post(message, { timeoutMs } = {}) {
+  assertEnabled()
   const headers = {
     'Content-Type': 'application/json',
     Accept: 'application/json, text/event-stream',
@@ -290,6 +314,7 @@ function defaultInitParams() {
 }
 
 function ensureBackend() {
+  if (isDisabled()) return Promise.resolve(false)
   if (backendReady) return Promise.resolve(true)
   if (connecting) return connecting
   connecting = (async () => {
@@ -324,7 +349,9 @@ function ensureBackend() {
       log(`backend online at ${url}` + (result.serverInfo?.name ? ` (${result.serverInfo.name})` : ''))
       return true
     } catch (err) {
-      lastError = err instanceof Error && !err.cause ? err.message : describeFetchError(err)
+      if (!(err instanceof BridgeDisabled)) {
+        lastError = err instanceof Error && !err.cause ? err.message : describeFetchError(err)
+      }
       return false
     } finally {
       connecting = null
@@ -346,7 +373,7 @@ function markOffline(reason) {
 }
 
 function startProbe() {
-  if (probeTimer || !PROBE_MS || !clientInitParams) return
+  if (probeTimer || !PROBE_MS || !clientInitParams || isDisabled()) return
   probeTimer = setInterval(async () => {
     if (backendReady) return stopProbe()
     if (await ensureBackend()) notifyToolsChanged()
@@ -446,6 +473,7 @@ async function request(method, params) {
   await readMessages(res, (m) => {
     if (m.id === id) out = m
   })
+  assertEnabled()
   if (!out) throw new Error(`no response to ${method}`)
   return out
 }
@@ -459,6 +487,7 @@ async function withBackendRetry(operation) {
     try {
       return await operation()
     } catch (err) {
+      if (err instanceof BridgeDisabled) throw err
       if (err instanceof BackendSessionChanged) {
         if (attempt === 0) continue
         throw err
@@ -524,6 +553,20 @@ function offlineToolError(m) {
   reply(m, { content: [{ type: 'text', text: statusText() }], isError: true })
 }
 
+function answerDisabled(m) {
+  if (!isRequest(m)) return
+  switch (m.method) {
+    case 'ping': return reply(m, {})
+    case 'tools/list': return reply(m, { tools: [] })
+    case 'resources/list': return reply(m, { resources: [] })
+    case 'resources/templates/list': return reply(m, { resourceTemplates: [] })
+    case 'prompts/list': return reply(m, { prompts: [] })
+    case 'tools/call':
+      return reply(m, { content: [{ type: 'text', text: 'This MCP server is disabled in the bridge.' }], isError: true })
+    default: return replyError(m, -32001, 'This MCP server is disabled in the bridge.')
+  }
+}
+
 function answerOffline(m) {
   switch (m.method) {
     case 'ping':
@@ -550,18 +593,20 @@ function answerOffline(m) {
 async function handleInitialize(m) {
   clientInitParams = m.params || defaultInitParams()
   const online = await ensureBackend()
-  const base = online
+  const disabled = isDisabled()
+  const base = online && !disabled
     ? structuredClone(backendInit)
     : {
         protocolVersion: clientInitParams.protocolVersion || '2025-06-18',
         capabilities: {},
         serverInfo: { name: 'mcp-stdio-http-bridge', version: BRIDGE_VERSION },
-        instructions: `MCP backend ${url} is currently offline; its tools will appear once it is started.`,
+        instructions: disabled ? 'This MCP server is disabled in the bridge.'
+          : `MCP backend ${url} is currently offline; its tools will appear once it is started.`,
       }
   base.capabilities = base.capabilities || {}
   base.capabilities.tools = { ...(base.capabilities.tools || {}), listChanged: true }
   reply(m, base)
-  if (!online) {
+  if (!online && !disabled) {
     log('initialize answered locally —', lastError)
     startProbe()
   }
@@ -580,6 +625,7 @@ async function forwardOnce(m) {
   const isToolsList = m.method === 'tools/list'
   const firstPage = m.params?.cursor === undefined
   await readMessages(res, (out) => {
+    assertEnabled()
     if (isToolsList && out.id === m.id && Array.isArray(out.result?.tools)) {
       if (firstPage && !toolListRefresh) {
         if (out.result.nextCursor == null) saveCachedTools(out.result.tools)
@@ -598,6 +644,7 @@ async function forward(m) {
     try {
       r = await forwardOnce(m)
     } catch (err) {
+      if (err instanceof BridgeDisabled || isDisabled()) return answerDisabled(m)
       markOffline(describeFetchError(err))
       return isRequest(m) ? answerOffline(m) : undefined
     }
@@ -610,6 +657,7 @@ async function forward(m) {
         notifyToolsChanged()
         continue
       }
+      if (isDisabled()) return answerDisabled(m)
       markOffline(lastError)
       return isRequest(m) ? answerOffline(m) : undefined
     }
@@ -629,6 +677,8 @@ async function handle(m) {
     return
   }
 
+  if (isDisabled()) return answerDisabled(m)
+
   if (m.method === 'tools/call' && LOCAL_TOOLS.has(m.params?.name)) return handleLocalTool(m)
 
   if (!backendReady) {
@@ -637,6 +687,7 @@ async function handle(m) {
     if (await ensureBackend()) {
       if (!wasReady && m.method !== 'tools/list') notifyToolsChanged()
     } else {
+      if (isDisabled()) return answerDisabled(m)
       if (isRequest(m)) answerOffline(m)
       return // drop notifications / client responses while offline
     }
@@ -652,9 +703,11 @@ async function handleLocalTool(m) {
   try {
     if (name === STATUS_TOOL) {
       const online = await ensureBackend()
+      if (isDisabled()) return answerDisabled(m)
       reply(m, { content: [{ type: 'text', text: statusText() }], isError: !online })
     } else if (name === LIST_TOOL) {
       const r = await refreshTools()
+      if (isDisabled()) return answerDisabled(m)
       if (!r) {
         const cached = loadCachedTools()
         return reply(m, {
@@ -669,11 +722,13 @@ async function handleLocalTool(m) {
       if (!args.tool || typeof args.tool !== 'string')
         return reply(m, { content: [{ type: 'text', text: `"tool" (string) is required. Use ${LIST_TOOL} to see available tools.` }], isError: true })
       const r = await withBackendRetry(() => request('tools/call', { name: args.tool, arguments: args.arguments || {} }))
+      if (isDisabled()) return answerDisabled(m)
       if (!r) return offlineToolError(m)
       if (r.error) return reply(m, { content: [{ type: 'text', text: `backend error ${r.error.code}: ${r.error.message}` }], isError: true })
       reply(m, r.result)
     }
   } catch (err) {
+    if (err instanceof BridgeDisabled || isDisabled()) return answerDisabled(m)
     reply(m, { content: [{ type: 'text', text: `bridge error: ${err.message}` }], isError: true })
   }
   if (backendReady && !wasReady) notifyToolsChanged()

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Added one Windows admin panel for enabling and disabling bridge servers and connecting them with OAuth.
+- Moved the OAuth implementation into `backend/` and sample configurations into `examples/`.
+
 ## 2.2.2 · 2026-12-09
 
 ### Fixed

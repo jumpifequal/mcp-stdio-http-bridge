@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -22,7 +23,7 @@ function tools(...names) {
   return names.map(name => ({ name, inputSchema: { type: 'object' } }))
 }
 
-async function fixture(t, onRequest) {
+async function fixture(t, onRequest, { initiallyDisabled = false } = {}) {
   const parent = path.resolve(tmpdir())
   const cacheDir = await mkdtemp(path.join(parent, 'mcp-bridge-pagination-'))
   assert.equal(path.dirname(path.resolve(cacheDir)), parent)
@@ -41,7 +42,13 @@ async function fixture(t, onRequest) {
   }).listen(0, '127.0.0.1')
   await once(server, 'listening')
   const url = `http://127.0.0.1:${server.address().port}/mcp`
-  const child = spawn(process.execPath, [script, url], {
+  const localScript = path.join(cacheDir, path.basename(script))
+  const stateDir = path.join(cacheDir, '.bridge-disabled')
+  const marker = path.join(stateDir, createHash('sha256').update(url).digest('hex'))
+  await copyFile(script, localScript)
+  await mkdir(stateDir)
+  if (initiallyDisabled) await writeFile(marker, '')
+  const child = spawn(process.execPath, [localScript, url], {
     windowsHide: true,
     env: {
       ...process.env,
@@ -67,6 +74,19 @@ async function fixture(t, onRequest) {
   })
 
   return {
+    setDisabled(disabled) {
+      return disabled ? writeFile(marker, '') : rm(marker)
+    },
+    notify(method) {
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method }) + '\n')
+    },
+    async expectToolsChanged() {
+      while (true) {
+        const { value, done } = await lines.next()
+        assert.ok(!done, 'Bridge exited before the tools/list_changed notification')
+        if (JSON.parse(value).method === 'notifications/tools/list_changed') return
+      }
+    },
     async request(method, params) {
       const requestId = ++id
       child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: requestId, method, params }) + '\n')
@@ -94,6 +114,44 @@ function initialization(id) {
     result: { protocolVersion: init.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } },
   }
 }
+
+test('switching a backend off hides all tools and stops forwarding', { timeout: 15_000 }, async (t) => {
+  let requests = 0
+  const bridge = await fixture(t, (message) => {
+    requests++
+    if (message.method === 'initialize') return initialization('session')
+    if (message.method === 'notifications/initialized') return { status: 202 }
+    if (message.method === 'tools/list') return { result: { tools: tools('fixture_tool') } }
+    assert.equal(message.method, 'tools/call')
+    return { result: { content: [{ type: 'text', text: 'called' }] } }
+  }, { initiallyDisabled: true })
+
+  const handshake = await bridge.request('initialize', init)
+  assert.equal(handshake.result.capabilities.tools.listChanged, true)
+  bridge.notify('notifications/initialized')
+  assert.deepEqual((await bridge.request('tools/list')).result.tools, [])
+  assert.equal(requests, 0)
+
+  await bridge.setDisabled(false)
+  await bridge.expectToolsChanged()
+  assert.deepEqual((await bridge.request('tools/list')).result.tools.map(tool => tool.name), ['fixture_tool', ...localTools])
+  await bridge.readCache()
+  await bridge.setDisabled(true)
+  await bridge.expectToolsChanged()
+  const before = requests
+  assert.deepEqual((await bridge.request('tools/list')).result, { tools: [] })
+  assert.deepEqual((await bridge.request('tools/list', { cursor: 'old' })).result, { tools: [] })
+  for (const name of ['fixture_tool', ...localTools]) {
+    const response = await bridge.request('tools/call', { name, arguments: { tool: 'fixture_tool' } })
+    assert.equal(response.result.isError, true)
+    assert.match(response.result.content[0].text, /disabled/)
+  }
+  assert.deepEqual((await bridge.request('resources/list')).result.resources, [])
+  assert.equal(requests, before)
+  await bridge.setDisabled(false)
+  const resumed = await bridge.request('tools/call', { name: 'fixture_tool' })
+  assert.equal(resumed.result.content[0].text, 'called')
+})
 
 test('warmup and the local tool collect all pages while client cursors pass through', { timeout: 15_000 }, async (t) => {
   let mode = 'online'

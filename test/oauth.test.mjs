@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { createOAuth } from '../oauth.mjs'
+import { createOAuth } from '../backend/oauth.mjs'
 
 const resource = 'https://mcp.example.test/mcp'
 const resourceMetadata = 'https://mcp.example.test/.well-known/oauth-protected-resource'
