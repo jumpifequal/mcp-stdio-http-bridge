@@ -40,7 +40,8 @@ Local HTTP MCP servers have a second problem: **they are often not running.** A 
 - **No client restarts (offline-tolerant handshake).** If the backend is down, the bridge answers `initialize` itself, so the client never shows a startup error. You can start Claude or Codex first and open IDA or x64dbg/x32dbg whenever you need them; the bridge connects on its own. Closing and reopening the tool also works.
 - **Automatic reconnect.** A background probe and a lazy reconnect on every request reconnect the bridge. It also re-initializes transparently when the backend restarts (HTTP 404/400 on a stale session).
 - **Tool-list cache on disk.** The last known backend tools are served while the backend is offline, so they are visible from the start of the session, even in clients that read the tool list only once.
-- **Always a fallback.** The pass-through tools (`<prefix>_status`, `<prefix>_list_tools`, `<prefix>_call`) reach every backend tool even when the client's tool list is stale.
+- **Fallback tools.** The pass-through tools (`<prefix>_status`, `<prefix>_list_tools`, `<prefix>_call`) work with enabled servers even when the client's tool list is stale.
+- **Windows admin panel.** [Manage-MCP-Servers](#admin-panel-for-windows) detects Claude Desktop's config and lets you switch bridge servers on or off and sign in with OAuth.
 - **Optional auth header**, such as `"Authorization: Bearer <token>"`, or any other `Name: Value` header.
 - **Optional MCP OAuth.** When a server asks for OAuth, the bridge opens your browser for sign-in and consent, then saves and refreshes the credentials for you.
 - **No dependencies in static-header mode.** The single `.mjs` file runs with Node.js 18+ and needs no build step. OAuth mode uses Node.js 20+ and the npm dependencies from this repository.
@@ -150,7 +151,9 @@ The panel automatically picks the most recently active readable Claude Desktop c
 
 The list shows servers that use this bridge checkout. The panel saves changes in the bridge's `.bridge-disabled` folder and reads Claude's JSON without modifying it. The setting is per backend URL and applies to any client using that URL through the same bridge folder.
 
-A disabled server returns an empty tool list, including any previously cached tools and the local pass-through tools. The bridge rejects new calls to it and signals a tool-list change. If Claude Desktop or Cowork still shows the old catalog, fully quit Claude Desktop from the system tray before reopening it and starting a new conversation.
+A disabled server returns an empty tool list, including any previously cached tools and the local pass-through tools. The bridge signals a tool-list change and rejects calls with a message asking the user to re-enable the server in **Manage-MCP-Servers**. If Claude Desktop or Cowork still shows the old catalog, fully quit Claude Desktop from the system tray before reopening it and starting a new conversation.
+
+If Claude tries a tool it remembers from a disabled server, open **Manage-MCP-Servers**, select the server and click **Riattiva** before retrying.
 
 Use **Collega OAuth…** to sign in or register an OAuth server through the same panel. Selecting one managed server fills in its endpoint. You can also enter a different HTTPS endpoint. The panel runs the bridge's OAuth flow in your browser and uses npm to install its dependencies if needed. OAuth requires Node.js 20 or newer.
 

@@ -42,7 +42,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const BRIDGE_VERSION = '2.2.2'
+const BRIDGE_VERSION = '2.2.3'
+const DISABLED_MESSAGE = 'This MCP server is disabled by MCP Bridge. Ask the user to explicitly re-enable it from the Manage-MCP-Servers interface before retrying.'
 const [, , firstArg, secondArg, extraArg] = process.argv
 const login = firstArg === 'login'
 const setup = firstArg === 'setup'
@@ -562,8 +563,8 @@ function answerDisabled(m) {
     case 'resources/templates/list': return reply(m, { resourceTemplates: [] })
     case 'prompts/list': return reply(m, { prompts: [] })
     case 'tools/call':
-      return reply(m, { content: [{ type: 'text', text: 'This MCP server is disabled in the bridge.' }], isError: true })
-    default: return replyError(m, -32001, 'This MCP server is disabled in the bridge.')
+      return reply(m, { content: [{ type: 'text', text: DISABLED_MESSAGE }], isError: true })
+    default: return replyError(m, -32001, DISABLED_MESSAGE)
   }
 }
 
@@ -600,7 +601,7 @@ async function handleInitialize(m) {
         protocolVersion: clientInitParams.protocolVersion || '2025-06-18',
         capabilities: {},
         serverInfo: { name: 'mcp-stdio-http-bridge', version: BRIDGE_VERSION },
-        instructions: disabled ? 'This MCP server is disabled in the bridge.'
+        instructions: disabled ? DISABLED_MESSAGE
           : `MCP backend ${url} is currently offline; its tools will appear once it is started.`,
       }
   base.capabilities = base.capabilities || {}

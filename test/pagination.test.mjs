@@ -128,6 +128,8 @@ test('switching a backend off hides all tools and stops forwarding', { timeout: 
 
   const handshake = await bridge.request('initialize', init)
   assert.equal(handshake.result.capabilities.tools.listChanged, true)
+  const disabledMessage = 'This MCP server is disabled by MCP Bridge. Ask the user to explicitly re-enable it from the Manage-MCP-Servers interface before retrying.'
+  assert.equal(handshake.result.instructions, disabledMessage)
   bridge.notify('notifications/initialized')
   assert.deepEqual((await bridge.request('tools/list')).result.tools, [])
   assert.equal(requests, 0)
@@ -144,9 +146,11 @@ test('switching a backend off hides all tools and stops forwarding', { timeout: 
   for (const name of ['fixture_tool', ...localTools]) {
     const response = await bridge.request('tools/call', { name, arguments: { tool: 'fixture_tool' } })
     assert.equal(response.result.isError, true)
-    assert.match(response.result.content[0].text, /disabled/)
+    assert.equal(response.result.content[0].text, disabledMessage)
   }
   assert.deepEqual((await bridge.request('resources/list')).result.resources, [])
+  const read = await bridge.request('resources/read', { uri: 'fixture://document' })
+  assert.equal(read.error.message, disabledMessage)
   assert.equal(requests, before)
   await bridge.setDisabled(false)
   const resumed = await bridge.request('tools/call', { name: 'fixture_tool' })

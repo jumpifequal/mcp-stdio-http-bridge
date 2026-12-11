@@ -1,9 +1,20 @@
 # Changelog
 
-## Unreleased
+## 2.2.3 · 2026-12-11
 
-- Added one Windows admin panel for enabling and disabling bridge servers and connecting them with OAuth.
+### Added
+
+- Added the Windows admin panel for enabling and disabling bridge servers and signing in with OAuth.
+- Added automatic Claude Desktop configuration discovery with a manual file picker and a remembered selection.
+
+### Changed
+
+- Disabled servers expose an empty tool catalog and block requests to their backend, including calls through the bridge's fallback tools.
 - Moved the OAuth implementation into `backend/` and sample configurations into `examples/`.
+
+### Fixed
+
+- Calls to disabled servers now tell the model to ask the user to re-enable the server explicitly in **Manage-MCP-Servers** before retrying.
 
 ## 2.2.2 · 2026-12-09
 
